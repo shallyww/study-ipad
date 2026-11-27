@@ -7903,5 +7903,300 @@ axisLabel: {
             }
         }
     </script>
+    <!-- ===== 闹铃增强模块 v2.0：支持"秒"、按剩余时间布防、刷新恢复、三层兜底提示 ===== -->
+    <script>
+    (function () {
+        'use strict';
+        function log() {
+            try { console.log('[闹铃] ' + Array.prototype.slice.call(arguments).join(' ')); } catch (e) {}
+        }
+        function hasMainScript() {
+            try { return typeof plans !== 'undefined' && plans !== null; } catch (e) { return false; }
+        }
+        var fallbackPlans = [];
+        function getPlans() {
+            if (hasMainScript()) return plans;
+            try { fallbackPlans = JSON.parse(localStorage.getItem('studyPlans')) || []; } catch (e) { fallbackPlans = []; }
+            return fallbackPlans;
+        }
+        function persist() {
+            try { localStorage.setItem('studyPlans', JSON.stringify(getPlans())); } catch (e) { log('保存失败：' + e.message); }
+        }
+
+        /* ---------- 1) 时长解析：支持 秒/s、分/min、小时/h，统一按秒 ---------- */
+        window.parseDurationToSeconds = function (durationStr) {
+            if (durationStr === undefined || durationStr === null) return 1800;
+            var s = String(durationStr).trim().toLowerCase().replace(/\s+/g, '');
+            if (!s) return 1800;
+            s = s.replace(/小时|钟头|钟|时/g, 'h').replace(/分钟/g, 'min').replace(/分/g, 'min')
+                 .replace(/秒钟/g, 's').replace(/秒/g, 's');
+            var total = 0, matched = false, re = /(\d+(?:\.\d+)?)(h|min|s)?/g, m;
+            while ((m = re.exec(s)) !== null) {
+                var v = parseFloat(m[1]);
+                if (!isFinite(v)) continue;
+                var u = m[2] || '';
+                if (u === 'h') total += v * 3600;
+                else if (u === 'min') total += v * 60;
+                else if (u === 's') total += v;
+                else total += v * 60;          // 无单位默认按分钟
+                matched = true;
+            }
+            if (!matched) return 1800;
+            return Math.max(1, Math.round(total));
+        };
+        window.parseDurationToMinutes = function (str) { return window.parseDurationToSeconds(str) / 60; };
+        window.parseDurationToHours = function (str) { return window.parseDurationToSeconds(str) / 3600; };
+
+        /* ---------- 2) 响铃范围：玩/游戏/娱乐相关，或所有"放松"类；可在设置里放开全部 ---------- */
+        function alarmAll() { try { return localStorage.getItem('alarmAllPlans') === '1'; } catch (e) { return false; } }
+        function isPlayPlan(plan) {
+            if (!plan) return false;
+            if (plan.alarmEnabled === false) return false;
+            if (alarmAll()) return true;
+            var name = String(plan.name || ''), desc = String(plan.description || '');
+            if (/玩|游戏|娱乐|刷手机|刷视频/.test(name) || /玩|游戏/.test(desc)) return true;
+            return plan.subject === 'relax';
+        }
+
+        /* ---------- 3) 声音：优先自定义音效，失败或未设置则用内置提示音 ---------- */
+        var actx = null, beepTimer = null, ringingPlanId = null, titleTimer = null, audioBlocked = false;
+
+        function unlockAudio() {
+            try {
+                if (!actx) {
+                    var AC = window.AudioContext || window.webkitAudioContext;
+                    if (AC) actx = new AC();
+                }
+                if (actx && actx.state === 'suspended') actx.resume();
+            } catch (e) {}
+            if (audioBlocked && ringingPlanId !== null) { audioBlocked = false; startSound(); }
+        }
+        ['pointerdown', 'touchend', 'keydown', 'click'].forEach(function (ev) {
+            document.addEventListener(ev, unlockAudio, true);
+        });
+
+        function beepOnce() {
+            if (!actx) return false;
+            try {
+                var t = actx.currentTime, osc = actx.createOscillator(), g = actx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(880, t);
+                osc.frequency.setValueAtTime(660, t + 0.18);
+                g.gain.setValueAtTime(0.0001, t);
+                g.gain.exponentialRampToValueAtTime(0.4, t + 0.02);
+                g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+                osc.connect(g); g.connect(actx.destination);
+                osc.start(t); osc.stop(t + 0.55);
+                return true;
+            } catch (e) { return false; }
+        }
+        function startBeep() { if (!beepTimer) beepTimer = setInterval(beepOnce, 1200); beepOnce(); }
+
+        function getCustomAudio() {
+            try { return alarmAudio && alarmAudio.src ? alarmAudio : null; } catch (e) { return null; }
+        }
+
+        function clearBeep() { if (beepTimer) { clearInterval(beepTimer); beepTimer = null; } }
+
+        // 有自定义音效就只放自定义；被拦截/无法播放时才退回内置提示音
+        function startSound() {
+            var el = getCustomAudio();
+            if (!el) { startBeep(); return; }
+            try {
+                el.loop = true;
+                el.volume = 0.8;
+                el.currentTime = 0;
+                var p = el.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(function () {
+                        clearBeep();                       // 自定义音效已开播，确保不叠加滴滴声
+                    }).catch(function () {
+                        audioBlocked = true;
+                        log('自定义音效被浏览器拦截，改用内置提示音');
+                        startBeep();
+                    });
+                } else {
+                    clearBeep();
+                }
+                // 双保险：0.9 秒后自定义音效仍未开始播放，就补内置提示音
+                setTimeout(function () {
+                    if (ringingPlanId === null) return;
+                    try {
+                        if (el.paused) { log('自定义音效未开始播放，补内置提示音'); startBeep(); }
+                        else { clearBeep(); }
+                    } catch (e) {}
+                }, 900);
+                return;
+            } catch (e) {
+                log('自定义音效播放异常：' + (e && e.message));
+            }
+            startBeep();
+        }
+
+        /* ---------- 4) 顶部提示横幅 ---------- */
+        function banner() {
+            var b = document.getElementById('alarm-ring-banner');
+            if (b) return b;
+            b = document.createElement('div');
+            b.id = 'alarm-ring-banner';
+            b.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;display:none;' +
+                'background:linear-gradient(90deg,#e53935,#ff7043);color:#fff;padding:14px 16px;' +
+                'box-shadow:0 4px 16px rgba(0,0,0,.25);font-size:15px;line-height:1.5;';
+            b.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:center;">' +
+                '<span id="alarm-ring-text" style="font-weight:600;">时间到</span>' +
+                '<button id="alarm-ring-stop" style="border:0;border-radius:6px;padding:8px 16px;background:#fff;color:#e53935;font-weight:700;cursor:pointer;">停止闹铃</button>' +
+                '<button id="alarm-ring-done" style="border:1px solid rgba(255,255,255,.8);border-radius:6px;padding:8px 16px;background:transparent;color:#fff;font-weight:600;cursor:pointer;">标记完成</button>' +
+                '</div>';
+            document.body.appendChild(b);
+            b.querySelector('#alarm-ring-stop').addEventListener('click', function () { stopRinging(true); });
+            b.querySelector('#alarm-ring-done').addEventListener('click', function () {
+                var pid = ringingPlanId;
+                stopRinging(true);
+                if (pid !== null && typeof window.stopTimer === 'function') window.stopTimer(pid);
+            });
+            return b;
+        }
+
+        function startRinging(plan) {
+            if (ringingPlanId !== null) return;
+            ringingPlanId = plan.id;
+            plan.alarmRinging = true;
+            var usedMs = plan.totalDuration || 0;
+            try { if (typeof calculateCurrentDuration === 'function') usedMs = calculateCurrentDuration(plan); } catch (e) {}
+            var usedSec = Math.round(usedMs / 1000);
+            var usedText = usedSec < 60 ? usedSec + ' 秒' : Math.round(usedSec / 60) + ' 分钟';
+            banner();
+            document.getElementById('alarm-ring-text').textContent =
+                '【时间到】「' + (plan.name || '计划') + '」计划 ' + (plan.plannedDuration || '') + '，已计时 ' + usedText + '，请结束计时';
+            document.getElementById('alarm-ring-banner').style.display = 'block';
+            startSound();
+            try { if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]); } catch (e) {}
+            try { if (typeof showBrowserNotification === 'function') showBrowserNotification(); } catch (e) {}
+            var on = false, base = document.title;
+            titleTimer = setInterval(function () { on = !on; document.title = on ? '【时间到】请结束计时' : base; }, 1000);
+            log('响铃：' + (plan.name || plan.id));
+        }
+
+        function stopRinging(saveIt) {
+            clearBeep();
+            if (titleTimer) { clearInterval(titleTimer); titleTimer = null; }
+            try { if (alarmAudio) { alarmAudio.pause(); alarmAudio.currentTime = 0; } } catch (e) {}
+            var b = document.getElementById('alarm-ring-banner');
+            if (b) b.style.display = 'none';
+            var list = getPlans();
+            var p = (list && ringingPlanId !== null) ? list.filter(function (x) { return x.id == ringingPlanId; })[0] : null;
+            if (p) { p.alarmRinging = false; if (saveIt) p.alarmEndAt = null; }
+            if (saveIt) persist();
+            ringingPlanId = null;
+        }
+
+        /* ---------- 5) 布防 / 清除 / 每秒巡检 ---------- */
+        function armPlan(plan) {
+            if (!isPlayPlan(plan)) { plan.alarmEndAt = null; return false; }
+            var plannedMs = window.parseDurationToSeconds(plan.plannedDuration) * 1000;
+            var remain = plannedMs - (plan.totalDuration || 0);
+            if (remain <= 0) remain = 2000;
+            plan.alarmEndAt = Date.now() + remain;
+            plan.alarmRinging = false;
+            log('布防：' + plan.name + '，计划 ' + Math.round(plannedMs / 1000) + ' 秒，剩余 ' + Math.round(remain / 1000) + ' 秒');
+            return true;
+        }
+
+        window.setAlarmForPlayPlan = function (planId) {
+            var list = getPlans();
+            var plan = list.filter(function (p) { return p.id == planId; })[0];
+            if (!plan) return;
+            if (ringingPlanId !== null && ringingPlanId == planId) stopRinging(true);
+            if (armPlan(plan)) persist();
+        };
+
+        window.clearAlarm = function (planId) {
+            var list = getPlans();
+            var plan = list.filter(function (p) { return p.id == planId; })[0];
+            if (plan) { plan.alarmEndAt = null; plan.alarmRinging = false; persist(); }
+            if (ringingPlanId !== null && ringingPlanId == planId) stopRinging(true);
+        };
+
+        function tick() {
+            var list = getPlans(), now = Date.now();
+            list.forEach(function (p) {
+                if (!p) return;
+                if (p.alarmRinging) {
+                    if (p.completed || p.canceled || !p.running) stopRinging(true);
+                    return;
+                }
+                if (!p.running || !p.alarmEndAt) return;
+                if (p.completed || p.canceled) { p.alarmEndAt = null; return; }
+                if (now >= p.alarmEndAt) startRinging(p);
+            });
+        }
+        setInterval(tick, 1000);
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+        window.addEventListener('focus', tick);
+        window.addEventListener('pageshow', tick);
+
+        /* ---------- 6) 刷新/重开后按剩余时间重新布防 ---------- */
+        function rearm() {
+            var list = getPlans(), changed = false;
+            list.forEach(function (p) {
+                if (!p || !p.running || p.completed || p.canceled) return;
+                if (!isPlayPlan(p)) return;
+                if (!p.alarmEndAt && armPlan(p)) changed = true;
+            });
+            if (changed) persist();
+            tick();
+        }
+        if (document.readyState === 'complete') setTimeout(rearm, 400);
+        else window.addEventListener('load', function () { setTimeout(rearm, 400); });
+
+        /* ---------- 6.5) 状态文案：未设音效时说明会用内置提示音 ---------- */
+        window.updateAlarmStatusDisplay = function (isSet, fileName) {
+            var el = document.getElementById('alarm-status');
+            if (!el) return;
+            if (isSet) {
+                el.className = 'alarm-status active';
+                el.innerHTML = '<i class="fas fa-volume-up"></i><span>已设置音效文件: ' + (fileName || '') + '</span>';
+            } else {
+                el.className = 'alarm-status inactive';
+                el.innerHTML = '<i class="fas fa-volume-mute"></i><span>未设置音效文件，将使用内置提示音（滴滴声）</span>';
+            }
+        };
+
+        /* ---------- 7) 在"闹铃音效设置"弹窗里加入"其他计划也响铃"开关 ---------- */
+        function injectOption() {
+            var body = document.querySelector('#alarm-settings-modal .alarm-modal-body');
+            if (!body || document.getElementById('alarm-all-plans-option')) return;
+            var box = document.createElement('div');
+            box.id = 'alarm-all-plans-option';
+            box.style.cssText = 'margin-top:14px;padding:10px 12px;background:#f5f7fc;border-radius:8px;font-size:13px;color:#4b6bbe;';
+            box.innerHTML = '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">' +
+                '<input type="checkbox" id="alarm-all-plans-cb" style="width:16px;height:16px;cursor:pointer;">' +
+                '<span>除「玩 / 放松」类计划外，其他计划也用闹铃提醒</span></label>' +
+                '<div style="margin-top:6px;color:#8a94a6;font-size:12px;">已选择音效文件时只播放该音效；若浏览器拦截或文件无法播放，才自动改用内置提示音（滴滴声）。</div>';
+            var actions = body.querySelector('.form-actions');
+            if (actions) body.insertBefore(box, actions); else body.appendChild(box);
+            var cb = box.querySelector('#alarm-all-plans-cb');
+            cb.checked = alarmAll();
+            cb.addEventListener('change', function () {
+                try { localStorage.setItem('alarmAllPlans', cb.checked ? '1' : '0'); } catch (e) {}
+                rearm();
+            });
+        }
+        function hookModal() {
+            var btn = document.getElementById('alarm-settings-btn');
+            if (btn) btn.addEventListener('click', function () { setTimeout(injectOption, 0); });
+            injectOption();
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hookModal);
+        else hookModal();
+
+        window.__alarmSoundState = function () {
+            var el = getCustomAudio();
+            return { beep: !!beepTimer, custom: !!el, customPaused: el ? el.paused : null, ringing: ringingPlanId };
+        };
+        log('闹铃模块 v2.1 已就绪（自定义音效与内置提示音互斥）');
+    })();
+    </script>
+
 </body>
 </html>
