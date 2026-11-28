@@ -2875,6 +2875,7 @@
             </div>
             <div class="form-group" id="file-import-section" style="display: none;">
     <input type="file" id="data-file-import" class="form-control">
+    <div id="file-import-info" style="display:none; margin-top:8px; padding:8px 10px; background:#f4f6fb; border-radius:6px; font-size:12px; color:#555; white-space:pre-wrap; word-break:break-all; text-align:left;"></div>
     <small style="display: block; text-align: center; color: #666;">请选择之前导出的JSON备份文件（iPad 可从"文件"App 中选取）</small>
 </div>
             <div class="form-actions">
@@ -5062,6 +5063,35 @@
                 }
             });
 
+            // 选择文件后立即预览文件信息，便于发现选错文件
+            DOM.dataFileImport.addEventListener('change', function() {
+                const f = this.files[0];
+                const info = document.getElementById('file-import-info');
+                if (!f) {
+                    info.style.display = 'none';
+                    return;
+                }
+                info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）\n内容读取中…';
+                info.style.display = 'block';
+                try {
+                    const reader = new FileReader();
+                    reader.onload = function(e) {
+                        let head = e.target.result.replace(/\s+/g, ' ').slice(0, 80);
+                        let ok = head.trim().charAt(0) === '{';
+                        info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）\n' +
+                            '内容开头：' + head + '\n' +
+                            (ok ? '✅ 看起来是 JSON 备份文件，可点击"导入数据"继续' :
+                             '⚠️ 内容不是以 { 开头，这不是备份 JSON 文件！如果是代码/网页文件请重新选择备份文件');
+                    };
+                    reader.onerror = function() {
+                        info.textContent = '已选择：' + f.name + '，但文件读取失败，请重试';
+                    };
+                    reader.readAsText(f.slice(0, 2000));
+                } catch (err) {
+                    info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）';
+                }
+            });
+
             document.getElementById('edit-plan-form').addEventListener('submit', function(e) {
                 e.preventDefault();
                 saveEditedPlan();
@@ -5934,11 +5964,11 @@ axisLabel: {
             notification.textContent = message;
             document.body.appendChild(notification);
     
-            // 3秒后自动移除
+            // 5秒后自动移除（iPad 等设备上更容易注意到）
             setTimeout(() => {
                 notification.remove();
                 style.remove();
-            }, 3000);
+            }, 5000);
         }
 
         // 渲染学习计划列表
@@ -7954,6 +7984,29 @@ axisLabel: {
             return importedData;
         }
 
+        // 检测本地存储是否可用（iPad/iPhone 无痕浏览、阻止Cookie、存储已满时不可用）
+        function isLocalStorageAvailable() {
+            try {
+                const testKey = '__import_test__';
+                localStorage.setItem(testKey, '1');
+                localStorage.removeItem(testKey);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // 带保护的本地存储写入，失败时给出明确提示而不是静默失败
+        function safeSetItem(key, value) {
+            try {
+                localStorage.setItem(key, value);
+                return true;
+            } catch (e) {
+                alert('保存数据（' + key + '）失败：' + e.message + '\n\niPad/iPhone 常见原因：\n1. Safari 开启了"无痕浏览"模式，本地存储被禁用\n2. 设置 → Safari 中开启了"阻止所有Cookie"\n3. 存储空间已满（设置 → Safari → 清除历史记录与网站数据）');
+                return false;
+            }
+        }
+
         function importDataFromText() {
             const importDataText = DOM.dataImport.value;
 
@@ -8006,7 +8059,13 @@ axisLabel: {
 
         // 处理导入数据 - 按日期覆盖模式
         function processImportedData(importedData, importedDates, overwrittenDates) {
-            if (importedData.plans && Array.isArray(importedData.plans)) {
+            try {
+                // 提前检测本地存储可用性，避免确认后静默失败
+                if (!isLocalStorageAvailable()) {
+                    alert('无法保存导入的数据：本页面的本地存储(localStorage)不可用。\n\niPad/iPhone 常见原因：\n1. Safari 开启了"无痕浏览"模式 → 请退出无痕浏览，用正常模式重新打开本页面\n2. 设置 → Safari 中开启了"阻止所有Cookie" → 请关闭该选项\n3. 存储空间已满 → 设置 → Safari → 清除历史记录与网站数据\n4. 在"文件"App 的预览界面中打开 → 预览模式不支持保存，请点击文件后选择"用Safari打开"\n\n本次导入未做任何修改，解决后请重新导入。');
+                    return;
+                }
+                if (importedData.plans && Array.isArray(importedData.plans)) {
                 // 使用传递过来的参数，避免重复计算
                 const existingPlans = plans;
                 const importedPlans = importedData.plans;
@@ -8032,7 +8091,7 @@ axisLabel: {
         
                 // 合并数据：保留不在导入日期范围内的现有计划 + 所有导入的计划
                 plans = [...filteredExistingPlans, ...importedPlans];
-                localStorage.setItem('studyPlans', JSON.stringify(plans));
+                safeSetItem('studyPlans', JSON.stringify(plans));
         
                 // 按日期覆盖打卡数据
                 if (importedData.checkins && Array.isArray(importedData.checkins)) {
@@ -8049,7 +8108,7 @@ axisLabel: {
             
                     // 合并打卡数据
                     checkins = [...filteredExistingCheckins, ...importedCheckins];
-                    localStorage.setItem('studyCheckins', JSON.stringify(checkins));
+                    safeSetItem('studyCheckins', JSON.stringify(checkins));
                 }
         
                 // 重要任务数据 - 按ID覆盖（保留最新数据）
@@ -8070,7 +8129,7 @@ axisLabel: {
                     });
             
                     importantTasks = Array.from(taskMap.values());
-                    localStorage.setItem('importantTasks', JSON.stringify(importantTasks));
+                    safeSetItem('importantTasks', JSON.stringify(importantTasks));
                 }
         
                 // 勋章数据 - 按ID覆盖（保留最新数据）
@@ -8089,7 +8148,7 @@ axisLabel: {
                     });
             
                     honors = Array.from(honorMap.values());
-                    localStorage.setItem('studyHonors', JSON.stringify(honors));
+                    safeSetItem('studyHonors', JSON.stringify(honors));
                 }
         
                 // 兑换清单数据 - 按ID覆盖（保留最新数据）
@@ -8108,13 +8167,13 @@ axisLabel: {
                     });
             
                     wishes = Array.from(wishMap.values());
-                    localStorage.setItem('studyWishes', JSON.stringify(wishes));
+                    safeSetItem('studyWishes', JSON.stringify(wishes));
                 }
         
                 // 星星数量 - 使用导入的数据覆盖
                 if (importedData.availableStars !== undefined) {
                     availableStars = importedData.availableStars;
-                    localStorage.setItem('availableStars', availableStars.toString());
+                    safeSetItem('availableStars', availableStars.toString());
                 }
         
                 // 重新渲染所有组件
@@ -8146,6 +8205,9 @@ axisLabel: {
                 );
             } else {
                 alert('备份数据格式不正确！\n\n缺少 plans（学习计划）字段，请使用"备份数据"按钮导出的 JSON 文件进行导入。');
+            }
+            } catch (e) {
+                alert('导入过程中发生错误：' + e.message + '\n\niPad/iPhone 排查建议：\n1. 不要在"文件"App 的预览界面运行本页面，预览模式不支持保存数据，请用 Safari 打开\n2. Safari 若开启"无痕浏览"，本地存储会被禁用，请用正常模式\n3. 存储空间不足也会导致失败（设置 → Safari → 清除历史记录与网站数据）');
             }
         }
     </script>
