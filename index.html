@@ -2875,7 +2875,6 @@
             </div>
             <div class="form-group" id="file-import-section" style="display: none;">
     <input type="file" id="data-file-import" class="form-control">
-    <div id="file-import-info" style="display:none; margin-top:8px; padding:8px 10px; background:#f4f6fb; border-radius:6px; font-size:12px; color:#555; white-space:pre-wrap; word-break:break-all; text-align:left;"></div>
     <small style="display: block; text-align: center; color: #666;">请选择之前导出的JSON备份文件（iPad 可从"文件"App 中选取）</small>
 </div>
             <div class="form-actions">
@@ -4079,35 +4078,38 @@
 
         // 新增：初始化历史打卡记录（将已完成计划的日期添加到checkins中）
         function initHistoryCheckins() {
-            // 获取所有已完成计划的日期（去重）
+            // 获取所有已完成计划的日期（去重，按本地时区解析避免日期偏移）
             const completedPlanDates = new Set();
             plans.forEach(plan => {
                     if (plan.completed && plan.createdAt) {
-                        const planDate = new Date(plan.createdAt);
+                        const planDate = parseLocalDate(plan.createdAt);
                         planDate.setHours(0, 0, 0, 0);
                         const planDateStr = formatDateForDisplay(planDate);
                         completedPlanDates.add(planDateStr);
                     }
             });
 
-            // 检查checkins中是否已有这些日期的记录，没有则添加
+            // 检查checkins中是否已有这些日期的记录，没有则添加；已存在但plans为空的记录也补全
             completedPlanDates.forEach(dateStr => {
-                    const hasCheckin = checkins.some(c => c.date === dateStr);
-                    if (!hasCheckin) {
-                        // 找到该日期所有已完成的计划ID
-                        const datePlans = plans.filter(plan => {
-                            if (!plan.completed || !plan.createdAt) return false;
-                            const planDate = new Date(plan.createdAt);
-                            planDate.setHours(0, 0, 0, 0);
-                            return formatDateForDisplay(planDate) === dateStr;
-                        }).map(p => p.id);
+                    const existing = checkins.find(c => c.date === dateStr || normalizeDateStr(c.date) === dateStr);
+                    // 找到该日期所有已完成的计划ID
+                    const datePlans = plans.filter(plan => {
+                        if (!plan.completed || !plan.createdAt) return false;
+                        const planDate = parseLocalDate(plan.createdAt);
+                        planDate.setHours(0, 0, 0, 0);
+                        return formatDateForDisplay(planDate) === dateStr;
+                    }).map(p => p.id);
 
+                    if (!existing) {
                         // 添加打卡记录
                         checkins.push({
                             date: dateStr,
                             plans: datePlans,
                             createdAt: new Date().toISOString()
                         });
+                    } else if ((!Array.isArray(existing.plans) || existing.plans.length === 0) && datePlans.length > 0) {
+                        // 记录存在但计划列表为空（常见于导入的数据），补全它
+                        existing.plans = datePlans;
                     }
             });
 
@@ -5060,35 +5062,6 @@
                     importDataFromFile();
                 } else {
                     importDataFromText();
-                }
-            });
-
-            // 选择文件后立即预览文件信息，便于发现选错文件
-            DOM.dataFileImport.addEventListener('change', function() {
-                const f = this.files[0];
-                const info = document.getElementById('file-import-info');
-                if (!f) {
-                    info.style.display = 'none';
-                    return;
-                }
-                info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）\n内容读取中…';
-                info.style.display = 'block';
-                try {
-                    const reader = new FileReader();
-                    reader.onload = function(e) {
-                        let head = e.target.result.replace(/\s+/g, ' ').slice(0, 80);
-                        let ok = head.trim().charAt(0) === '{';
-                        info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）\n' +
-                            '内容开头：' + head + '\n' +
-                            (ok ? '✅ 看起来是 JSON 备份文件，可点击"导入数据"继续' :
-                             '⚠️ 内容不是以 { 开头，这不是备份 JSON 文件！如果是代码/网页文件请重新选择备份文件');
-                    };
-                    reader.onerror = function() {
-                        info.textContent = '已选择：' + f.name + '，但文件读取失败，请重试';
-                    };
-                    reader.readAsText(f.slice(0, 2000));
-                } catch (err) {
-                    info.textContent = '已选择：' + f.name + '（' + f.size + ' 字节）';
                 }
             });
 
@@ -6826,8 +6799,12 @@ axisLabel: {
                 }
                 
                 const dateStr = formatDateForDisplay(day);
-                const checkin = checkins.find(c => c.date === dateStr);
-                if (checkin && checkin.plans.length > 0) {
+                const checkin = checkins.find(c => c.date === dateStr || normalizeDateStr(c.date) === dateStr);
+                // 高亮判定：打卡记录带有效计划列表，或当天存在已完成的计划（防止导入的打卡数据缺少 plans 字段时不亮）
+                const hasCheckinRecord = !!(checkin && Array.isArray(checkin.plans) && checkin.plans.length > 0);
+                const hasCompletedPlan = plans.some(p => p.completed && p.createdAt &&
+                    formatDateForDisplay(parseLocalDate(p.createdAt)) === dateStr);
+                if (hasCheckinRecord || hasCompletedPlan) {
                     dayElement.classList.add('checked');
                 }
                 
@@ -7002,6 +6979,23 @@ axisLabel: {
             const month = (date.getMonth() + 1).toString().padStart(2, '0');
             const day = date.getDate().toString().padStart(2, '0');
             return `${year}/${month}/${day}`;
+        }
+
+        // 按本地时区解析日期字符串（兼容 2025-11-20 与 2025/11/20 两种格式）。
+        // 直接 new Date("2025-11-20") 会按 UTC 解析，时区不同会导致日期偏移一天
+        //（iPad 时区与电脑不同时尤其明显），这里统一按本地时间构造。
+        function parseLocalDate(str) {
+            if (typeof str !== 'string') return new Date(str);
+            const m = str.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+            if (m) {
+                return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            }
+            return new Date(str);
+        }
+
+        // 归一化日期字符串为斜杠格式（应用内部统一使用 2025/11/20 格式）
+        function normalizeDateStr(str) {
+            return typeof str === 'string' ? str.replace(/-/g, '/') : str;
         }
         
         // 初始化默认勋章
@@ -7996,13 +7990,13 @@ axisLabel: {
             }
         }
 
-        // 带保护的本地存储写入，失败时给出明确提示而不是静默失败
+        // 带保护的本地存储写入，失败时仅记录到控制台，不弹窗打扰
         function safeSetItem(key, value) {
             try {
                 localStorage.setItem(key, value);
                 return true;
             } catch (e) {
-                alert('保存数据（' + key + '）失败：' + e.message + '\n\niPad/iPhone 常见原因：\n1. Safari 开启了"无痕浏览"模式，本地存储被禁用\n2. 设置 → Safari 中开启了"阻止所有Cookie"\n3. 存储空间已满（设置 → Safari → 清除历史记录与网站数据）');
+                console.warn('保存数据(' + key + ')失败：' + e.message + '（可能原因：无痕浏览模式/阻止Cookie/存储空间不足）');
                 return false;
             }
         }
@@ -8051,7 +8045,7 @@ axisLabel: {
             const existingDates = new Set(plans.map(p => formatDateForDisplay(new Date(p.createdAt))));
             const overwrittenDates = [...importedDates].filter(date => existingDates.has(date));
     
-            if (!confirm(`即将导入数据：\n- ${importedPlanCount} 个学习计划\n- ${importedDates.size} 天的数据\n- 将覆盖 ${overwrittenDates.length} 天的现有数据\n- 其他日期的数据保持不变\n\n确定要继续吗？`)) {
+            if (!confirm(`即将导入 ${importedPlanCount} 个学习计划，相同日期的现有数据将被覆盖。\n\n确定要继续吗？`)) {
                 return;
             }    
              processImportedData(importedData, importedDates, overwrittenDates);
@@ -8108,6 +8102,26 @@ axisLabel: {
             
                     // 合并打卡数据
                     checkins = [...filteredExistingCheckins, ...importedCheckins];
+
+                    // 规范化打卡数据：
+                    // 1) date 统一为斜杠格式（应用内部统一 2025/11/20，横杠格式会导致日历高亮匹配失败）
+                    // 2) 补全缺失或为空的 plans 字段（依据导入数据中当天已完成的计划）
+                    const importedCompletedByDate = {};
+                    (importedData.plans || []).forEach(p => {
+                        if (p.completed && p.createdAt) {
+                            const ds = formatDateForDisplay(parseLocalDate(p.createdAt));
+                            if (!importedCompletedByDate[ds]) importedCompletedByDate[ds] = [];
+                            importedCompletedByDate[ds].push(p.id);
+                        }
+                    });
+                    checkins.forEach(c => {
+                        if (typeof c.date === 'string') c.date = normalizeDateStr(c.date);
+                        if (!Array.isArray(c.plans)) c.plans = [];
+                        if (c.plans.length === 0 && importedCompletedByDate[c.date] && importedCompletedByDate[c.date].length > 0) {
+                            c.plans = importedCompletedByDate[c.date];
+                        }
+                    });
+
                     safeSetItem('studyCheckins', JSON.stringify(checkins));
                 }
         
