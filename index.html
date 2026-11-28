@@ -692,6 +692,10 @@
             background: #dc3545;
         }
 
+        #clear-day-btn {
+            background: #fd7e14;
+        }
+
         .footer {
             text-align: center;
             margin-top: 25px;
@@ -2730,6 +2734,9 @@
         <button class="btn btn-alarm" id="alarm-settings-btn">
             <i class="fas fa-bell"></i> 闹铃音效设置
         </button>
+        <button class="btn" id="clear-day-btn">
+            <i class="fas fa-calendar-minus"></i> 清空当日学习计划
+        </button>
     </div>
 
     <div class="footer">
@@ -2867,8 +2874,8 @@
                 <textarea id="data-import" class="data-import" placeholder="请粘贴之前备份的数据"></textarea>
             </div>
             <div class="form-group" id="file-import-section" style="display: none;">
-    <input type="file" id="data-file-import" class="form-control" accept=".json">
-    <small style="display: block; text-align: center; color: #666;">请选择之前导出的JSON备份文件</small>
+    <input type="file" id="data-file-import" class="form-control" accept=".json,.txt,application/json,text/plain">
+    <small style="display: block; text-align: center; color: #666;">请选择之前导出的JSON备份文件（.json 或 .txt）</small>
 </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-cancel" id="cancel-import">取消</button>
@@ -3870,6 +3877,7 @@
                 DOM.backupBtn = document.getElementById('backup-btn');
                 DOM.importBtn = document.getElementById('import-btn');
                 DOM.clearBtn = document.getElementById('clear-btn');
+                DOM.clearDayBtn = document.getElementById('clear-day-btn');
                 DOM.prevWeekBtn = document.getElementById('prev-week-btn');
                 DOM.nextWeekBtn = document.getElementById('next-week-btn');
                 DOM.weekTitle = document.getElementById('week-title');
@@ -4747,6 +4755,26 @@
 
             DOM.clearBtn.addEventListener('click', function() {
                 ModalManager.open('clear-confirm-modal');
+            });
+
+            // 清空当日学习计划 - 仅删除当前所选日期的计划，其他日期不受影响
+            DOM.clearDayBtn.addEventListener('click', function() {
+                const dateStr = formatDateForDisplay(selectedDate);
+                const dayPlans = plans.filter(p => formatDateForDisplay(new Date(p.createdAt)) === dateStr);
+                if (dayPlans.length === 0) {
+                    alert('所选日期（' + dateStr + '）没有学习计划。');
+                    return;
+                }
+                const planList = dayPlans.map((p, i) => (i + 1) + '. ' + (p.name || '未命名计划')).join('\n');
+                if (!confirm('即将清空 ' + dateStr + ' 的 ' + dayPlans.length + ' 个学习计划：\n\n' + planList + '\n\n其他日期的计划不受影响。确定要继续吗？')) {
+                    return;
+                }
+                plans = plans.filter(p => formatDateForDisplay(new Date(p.createdAt)) !== dateStr);
+                localStorage.setItem('studyPlans', JSON.stringify(plans));
+                renderPlans();
+                renderCalendar();
+                updateStats();
+                showNotification('已清空 ' + dateStr + ' 的 ' + dayPlans.length + ' 个学习计划，其他日期的数据保持不变。');
             });
 
             // 清空数据确认按钮
@@ -7870,19 +7898,49 @@ axisLabel: {
        }
 
         // 改进的导入数据功能
+        // 通用解析与校验：给出具体的失败原因，而不是笼统的"格式不正确"
+        function parseImportedData(rawText, sourceName) {
+            let text = rawText;
+            // 去除 Windows 记事本可能添加的 BOM 头（BOM 会导致 JSON.parse 失败）
+            if (text.charCodeAt(0) === 0xFEFF) {
+                text = text.slice(1);
+            }
+            let importedData;
+            try {
+                importedData = JSON.parse(text);
+            } catch (e) {
+                alert(sourceName + '格式不正确！\n\n' +
+                    '解析失败原因：' + e.message + '\n\n' +
+                    '常见原因：\n' +
+                    '1. 导入的不是"备份数据"导出的 JSON 文件（例如误选了代码文件/网页文件）\n' +
+                    '2. 文件内容被截断，或复制粘贴时不完整\n' +
+                    '3. 文件编码不是 UTF-8（建议用记事本另存为 UTF-8）\n\n' +
+                    '正确的备份文件应以 { 开头，包含 plans、checkins 等字段。');
+                return null;
+            }
+            if (!importedData || typeof importedData !== 'object' || Array.isArray(importedData) || !Array.isArray(importedData.plans)) {
+                const keys = (importedData && typeof importedData === 'object' && !Array.isArray(importedData)) ?
+                    Object.keys(importedData).join('、') : typeof importedData;
+                alert(sourceName + '格式不正确！\n\n' +
+                    '缺少 plans（学习计划）字段。\n' +
+                    '当前文件的顶层字段：' + (keys || '无') + '\n\n' +
+                    '请使用"备份数据"按钮导出的 JSON 文件进行导入。');
+                return null;
+            }
+            return importedData;
+        }
+
         function importDataFromText() {
             const importDataText = DOM.dataImport.value;
-    
+
             if (!importDataText.trim()) {
                 alert('请输入备份数据！');
                 return;
             }
-    
-            try {
-                const importedData = JSON.parse(importDataText);
+
+            const importedData = parseImportedData(importDataText, '粘贴的备份数据');
+            if (importedData) {
                 showImportConfirmation(importedData);
-            } catch (e) {
-                alert('备份数据格式不正确！');
             }
         }
 
@@ -7897,11 +7955,9 @@ axisLabel: {
 
             const reader = new FileReader();
             reader.onload = function(e) {
-                try {
-                    const importedData = JSON.parse(e.target.result);
+                const importedData = parseImportedData(e.target.result, '备份文件(' + file.name + ')');
+                if (importedData) {
                     showImportConfirmation(importedData);
-                } catch (e) {
-                    alert('备份文件格式不正确！');
                 }
             };
             reader.readAsText(file);
@@ -8065,7 +8121,7 @@ axisLabel: {
                     `星星数量: ${importedData.availableStars || 0} 颗`
                 );
             } else {
-                alert('备份数据格式不正确！');
+                alert('备份数据格式不正确！\n\n缺少 plans（学习计划）字段，请使用"备份数据"按钮导出的 JSON 文件进行导入。');
             }
         }
     </script>
