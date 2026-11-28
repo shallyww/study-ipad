@@ -1157,6 +1157,44 @@
             color: #333;
         }
 
+        /* 全年日历：年/月分段可点击编辑 */
+        .calendar-month-display {
+            font-size: 18px;
+            font-weight: bold;
+            color: #333;
+            cursor: pointer;
+        }
+
+        .calendar-seg {
+            padding: 2px 4px;
+            border-radius: 4px;
+            border-bottom: 2px solid transparent;
+            transition: all 0.2s ease;
+        }
+
+        .calendar-seg:hover {
+            border-bottom-color: #4b6bbe;
+            background: #eef2fb;
+        }
+
+        .calendar-seg-input {
+            font-size: 18px;
+            font-weight: bold;
+            color: #333;
+            border: none;
+            border-bottom: 2px solid #4b6bbe;
+            background: #eef2fb;
+            text-align: center;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-family: inherit;
+            width: 70px;
+        }
+
+        .calendar-seg-input:focus {
+            outline: none;
+        }
+
         .calendar-grid-year {
             display: grid;
             grid-template-columns: repeat(7, 1fr);
@@ -3064,7 +3102,9 @@
                     <button class="calendar-nav-btn" id="plan-actual-prev-year-btn">
                         <i class="fas fa-chevron-left"></i>
                     </button>
-                    <div class="calendar-month-year" id="plan-actual-calendar-month-year">2025年10月</div>
+                    <div class="calendar-month-display" id="plan-actual-month-display" title="点击年份或月份可直接输入">
+                        <span class="calendar-seg" id="plan-actual-year-seg">2025年</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="plan-actual-year-input" style="display: none;" title="输入年份后回车，如：2025"><span class="calendar-seg" id="plan-actual-month-seg">10月</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="plan-actual-month-input" style="display: none;" title="输入1-12的月份后回车，如：5">
+                    </div>
                     <button class="calendar-nav-btn" id="plan-actual-next-year-btn">
                         <i class="fas fa-chevron-right"></i>
                     </button>
@@ -3092,7 +3132,9 @@
                     <button class="calendar-nav-btn" id="stats-date-prev-year-btn">
                         <i class="fas fa-chevron-left"></i>
                     </button>
-                    <div class="calendar-month-year" id="stats-date-calendar-month-year">2025年10月</div>
+                    <div class="calendar-month-display" id="stats-date-month-display" title="点击年份或月份可直接输入">
+                        <span class="calendar-seg" id="stats-date-year-seg">2025年</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="stats-date-year-input" style="display: none;" title="输入年份后回车，如：2025"><span class="calendar-seg" id="stats-date-month-seg">10月</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="stats-date-month-input" style="display: none;" title="输入1-12的月份后回车，如：5">
+                    </div>
                     <button class="calendar-nav-btn" id="stats-date-next-year-btn">
                         <i class="fas fa-chevron-right"></i>
                     </button>
@@ -3120,7 +3162,9 @@
                     <button class="calendar-nav-btn" id="prev-year-btn">
                         <i class="fas fa-chevron-left"></i>
                     </button>
-                    <div class="calendar-month-year" id="calendar-month-year">2025年10月</div>
+                    <div class="calendar-month-display" id="calendar-month-display" title="点击年份或月份可直接输入">
+                        <span class="calendar-seg" id="calendar-year-seg">2025年</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="calendar-year-input" style="display: none;" title="输入年份后回车，如：2025"><span class="calendar-seg" id="calendar-month-seg">10月</span><input type="text" inputmode="numeric" class="calendar-seg-input" id="calendar-month-input" style="display: none;" title="输入1-12的月份后回车，如：5">
+                    </div>
                     <button class="calendar-nav-btn" id="next-year-btn">
                         <i class="fas fa-chevron-right"></i>
                     </button>
@@ -3702,6 +3746,81 @@
         let currentDetailPlanId = null;
         let currentEditPlanId = null;
         let selectedCalendarDate = null;
+        // 各日历的年月分段编辑器（full=计划板块全年日历, planActual=计划用时筛选, statsDate=统计图表日期筛选）
+        const calendarMonthEditors = {};
+        // 通用：年月分段点击编辑（年、月可分别点击原地输入，另一段保持显示）
+        function createCalendarMonthEditor(key, els, getSel, setSel, rerender) {
+            const { yearSeg, monthSeg, yearInput, monthInput } = els;
+            function resetSegs() {
+                yearSeg.style.display = '';
+                monthSeg.style.display = '';
+                yearInput.style.display = 'none';
+                monthInput.style.display = 'none';
+            }
+            function openEdit(input, segSpan, value) {
+                resetSegs();
+                segSpan.style.display = 'none';
+                input.value = value;
+                input.style.display = '';
+                input.focus();
+                try { input.select(); } catch (e) {}
+            }
+            function updateDisplay(date) {
+                yearSeg.style.display = '';
+                monthSeg.style.display = '';
+                yearSeg.textContent = `${date.getFullYear()}年`;
+                monthSeg.textContent = `${date.getMonth() + 1}月`;
+                yearInput.style.display = 'none';
+                monthInput.style.display = 'none';
+            }
+            yearSeg.addEventListener('click', function() {
+                const d = getSel();
+                if (!d) return;
+                openEdit(yearInput, yearSeg, d.getFullYear());
+            });
+            monthSeg.addEventListener('click', function() {
+                const d = getSel();
+                if (!d) return;
+                openEdit(monthInput, monthSeg, d.getMonth() + 1);
+            });
+            yearInput.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') this.blur();
+            });
+            monthInput.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') this.blur();
+            });
+            // 提交年份：小年份需 setFullYear，避免被解析为 1900+年份
+            yearInput.addEventListener('blur', function() {
+                if (this.style.display === 'none') return;
+                const year = parseInt(this.value, 10);
+                const d = getSel();
+                if (d && year >= 1 && year <= 9999) {
+                    const probe = new Date(2000, d.getMonth() + 1, 0);
+                    probe.setFullYear(year);
+                    const lastDay = probe.getDate();
+                    const nd = new Date(2000, d.getMonth(), Math.min(d.getDate(), lastDay));
+                    nd.setFullYear(year);
+                    setSel(nd);
+                }
+                rerender();
+            });
+            // 提交月份：仅接受1-12
+            monthInput.addEventListener('blur', function() {
+                if (this.style.display === 'none') return;
+                const month = parseInt(this.value, 10);
+                const d = getSel();
+                if (d && month >= 1 && month <= 12) {
+                    const probe = new Date(2000, month, 0);
+                    probe.setFullYear(d.getFullYear());
+                    const lastDay = probe.getDate();
+                    const nd = new Date(2000, month - 1, Math.min(d.getDate(), lastDay));
+                    nd.setFullYear(d.getFullYear());
+                    setSel(nd);
+                }
+                rerender();
+            });
+            calendarMonthEditors[key] = { els: els, updateDisplay: updateDisplay };
+        }
         let currentSortOrder = 'default'; 
         let honors = JSON.parse(localStorage.getItem('studyHonors')) || [];
         let wishes = JSON.parse(localStorage.getItem('studyWishes')) || [];
@@ -3797,14 +3916,22 @@
                 DOM.planActualDateInput = document.getElementById('plan-actual-date-input');
                 DOM.planActualDateDisplay = document.getElementById('plan-actual-date-display');
                 DOM.planActualFilterBtn = document.getElementById('plan-actual-filter-btn');
-                DOM.planActualCalendarMonthYear = document.getElementById('plan-actual-calendar-month-year');
+                DOM.planActualMonthDisplay = document.getElementById('plan-actual-month-display');
+                DOM.planActualYearSeg = document.getElementById('plan-actual-year-seg');
+                DOM.planActualMonthSeg = document.getElementById('plan-actual-month-seg');
+                DOM.planActualYearInput = document.getElementById('plan-actual-year-input');
+                DOM.planActualMonthInput = document.getElementById('plan-actual-month-input');
                 DOM.planActualCalendarGridYear = document.getElementById('plan-actual-calendar-grid-year');
                 DOM.planActualPrevYearBtn = document.getElementById('plan-actual-prev-year-btn');
                 DOM.planActualNextYearBtn = document.getElementById('plan-actual-next-year-btn');
                 DOM.confirmPlanActualCalendar = document.getElementById('confirm-plan-actual-calendar');
 
                 // 统计图表日期筛选模态框元素
-                DOM.statsDateCalendarMonthYear = document.getElementById('stats-date-calendar-month-year');
+                DOM.statsDateMonthDisplay = document.getElementById('stats-date-month-display');
+                DOM.statsDateYearSeg = document.getElementById('stats-date-year-seg');
+                DOM.statsDateMonthSeg = document.getElementById('stats-date-month-seg');
+                DOM.statsDateYearInput = document.getElementById('stats-date-year-input');
+                DOM.statsDateMonthInput = document.getElementById('stats-date-month-input');
                 DOM.statsDateCalendarGridYear = document.getElementById('stats-date-calendar-grid-year');
                 DOM.statsDatePrevYearBtn = document.getElementById('stats-date-prev-year-btn');
                 DOM.statsDateNextYearBtn = document.getElementById('stats-date-next-year-btn');
@@ -3826,6 +3953,11 @@
 
                 // 全年日历元素
                 DOM.calendarMonthYear = document.getElementById('calendar-month-year');
+                DOM.calendarMonthDisplay = document.getElementById('calendar-month-display');
+                DOM.calendarYearSeg = document.getElementById('calendar-year-seg');
+                DOM.calendarMonthSeg = document.getElementById('calendar-month-seg');
+                DOM.calendarYearInput = document.getElementById('calendar-year-input');
+                DOM.calendarMonthInput = document.getElementById('calendar-month-input');
                 DOM.calendarGridYear = document.getElementById('calendar-grid-year');
                 DOM.prevYearBtn = document.getElementById('prev-year-btn');
                 DOM.nextYearBtn = document.getElementById('next-year-btn');
@@ -4740,6 +4872,37 @@
                 renderFullCalendar(selectedCalendarDate);
             });
 
+            // 年月标题 - 点击"年"或"月"分段原地变为输入框，另一段保持显示
+            // 1) 计划板块全年日历
+            createCalendarMonthEditor('full', {
+                yearSeg: DOM.calendarYearSeg,
+                monthSeg: DOM.calendarMonthSeg,
+                yearInput: DOM.calendarYearInput,
+                monthInput: DOM.calendarMonthInput
+            }, function() { return selectedCalendarDate; }, function(d) { selectedCalendarDate = d; }, function() {
+                renderFullCalendar(selectedCalendarDate);
+            });
+
+            // 2) 计划用时筛选日历
+            createCalendarMonthEditor('planActual', {
+                yearSeg: DOM.planActualYearSeg,
+                monthSeg: DOM.planActualMonthSeg,
+                yearInput: DOM.planActualYearInput,
+                monthInput: DOM.planActualMonthInput
+            }, function() { return selectedPlanActualCalendarDate; }, function(d) { selectedPlanActualCalendarDate = d; }, function() {
+                renderPlanActualCalendar(selectedPlanActualCalendarDate);
+            });
+
+            // 3) 统计图表日期筛选日历
+            createCalendarMonthEditor('statsDate', {
+                yearSeg: DOM.statsDateYearSeg,
+                monthSeg: DOM.statsDateMonthSeg,
+                yearInput: DOM.statsDateYearInput,
+                monthInput: DOM.statsDateMonthInput
+            }, function() { return selectedStatsCalendarDate; }, function(d) { selectedStatsCalendarDate = d; }, function() {
+                renderStatsDateCalendar(selectedStatsCalendarDate);
+            });
+
             // 确认选择日期
             DOM.confirmFullCalendar.addEventListener('click', function() {
                 if (selectedCalendarDate) {
@@ -5067,7 +5230,8 @@
         // 渲染统计图表日期筛选日历
         function renderStatsDateCalendar(date) {
         // 更新标题
-        DOM.statsDateCalendarMonthYear.textContent = `${date.getFullYear()}年${date.getMonth() + 1}月`;
+        const statsEditor = calendarMonthEditors.statsDate;
+        if (statsEditor) statsEditor.updateDisplay(date);
         renderGenericCalendar(
                 'stats-date-calendar-grid-year',
                 date,
@@ -5696,7 +5860,8 @@ axisLabel: {
         // 渲染计划用时筛选日历
         function renderPlanActualCalendar(date) {
             // 更新标题
-            DOM.planActualCalendarMonthYear.textContent = `${date.getFullYear()}年${date.getMonth() + 1}月`;
+            const planActualEditor = calendarMonthEditors.planActual;
+            if (planActualEditor) planActualEditor.updateDisplay(date);
 
             renderGenericCalendar(
                 'plan-actual-calendar-grid-year',
@@ -6625,8 +6790,9 @@ axisLabel: {
 
         // 渲染全年日历
         function renderFullCalendar(date) {
-            // 更新标题
-            DOM.calendarMonthYear.textContent = `${date.getFullYear()}年${date.getMonth() + 1}月`;
+            // 更新标题（点击文字可直接输入年月）
+            const fullEditor = calendarMonthEditors.full;
+            if (fullEditor) fullEditor.updateDisplay(date);
 
             renderGenericCalendar(
                 'calendar-grid-year',
